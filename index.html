@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>서울시 아파트 시세 지도 - 전용 85㎡</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="data.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; }
+  #map { width: 100%; height: 100vh; }
+
+  /* Info panel */
+  .info-panel {
+    position: absolute; top: 10px; right: 10px; z-index: 1000;
+    background: #1e293bee; backdrop-filter: blur(8px); color: #e2e8f0;
+    border-radius: 12px; padding: 1rem 1.2rem; min-width: 260px;
+    border: 1px solid #334155; font-size: 0.9rem;
+  }
+  .info-panel h2 { font-size: 1.1rem; margin-bottom: 0.2rem; }
+  .info-panel .sub { color: #94a3b8; font-size: 0.8rem; margin-bottom: 0.8rem; }
+  .info-panel .price-big { font-size: 1.6rem; font-weight: 700; color: #f59e0b; }
+  .info-panel .price-label { color: #94a3b8; font-size: 0.75rem; }
+  .info-panel .detail-row { display: flex; justify-content: space-between; padding: 0.3rem 0; border-bottom: 1px solid #334155; font-size: 0.85rem; }
+  .info-panel .detail-row:last-child { border: none; }
+  .info-panel .placeholder { color: #64748b; font-style: italic; }
+
+  /* Legend */
+  .legend {
+    position: absolute; bottom: 30px; left: 10px; z-index: 1000;
+    background: #1e293bee; backdrop-filter: blur(8px); color: #e2e8f0;
+    border-radius: 10px; padding: 0.8rem 1rem; border: 1px solid #334155;
+  }
+  .legend h4 { font-size: 0.8rem; margin-bottom: 0.5rem; color: #94a3b8; }
+  .legend-item { display: flex; align-items: center; gap: 0.5rem; font-size: 0.75rem; margin-bottom: 0.25rem; }
+  .legend-color { width: 20px; height: 14px; border-radius: 3px; }
+
+  /* Title overlay */
+  .title-bar {
+    position: absolute; top: 10px; left: 10px; z-index: 1000;
+    background: #1e293bee; backdrop-filter: blur(8px); color: #e2e8f0;
+    border-radius: 12px; padding: 0.8rem 1.2rem; border: 1px solid #334155;
+  }
+  .title-bar h1 { font-size: 1.1rem; }
+  .title-bar p { color: #94a3b8; font-size: 0.75rem; }
+
+  /* Filter */
+  .filter-bar {
+    position: absolute; top: 80px; left: 10px; z-index: 1000;
+    background: #1e293bee; backdrop-filter: blur(8px); color: #e2e8f0;
+    border-radius: 10px; padding: 0.6rem 1rem; border: 1px solid #334155;
+    display: flex; gap: 0.5rem; align-items: center; font-size: 0.85rem;
+  }
+  .filter-bar select {
+    background: #0f172a; color: #e2e8f0; border: 1px solid #334155;
+    padding: 0.3rem 0.5rem; border-radius: 6px; font-size: 0.8rem;
+  }
+</style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<div class="title-bar">
+  <h1>🏠 서울시 아파트 시세 지도</h1>
+  <p>전용면적 85㎡ 기준 · 동별 평균 매매가</p>
+</div>
+
+<div class="filter-bar">
+  <label>가격 필터:</label>
+  <select id="priceFilter" onchange="applyFilter()">
+    <option value="all">전체</option>
+    <option value="0-10">~10억</option>
+    <option value="10-15">10~15억</option>
+    <option value="15-20">15~20억</option>
+    <option value="20-30">20~30억</option>
+    <option value="30-99">30억 이상</option>
+  </select>
+</div>
+
+<div class="info-panel" id="infoPanel">
+  <p class="placeholder">지도에서 동을 클릭하세요</p>
+</div>
+
+<div class="legend">
+  <h4>평균 매매가 (만원)</h4>
+  <div class="legend-item"><div class="legend-color" style="background:#1a9850"></div> ~10억</div>
+  <div class="legend-item"><div class="legend-color" style="background:#91cf60"></div> 10~15억</div>
+  <div class="legend-item"><div class="legend-color" style="background:#fee08b"></div> 15~20억</div>
+  <div class="legend-item"><div class="legend-color" style="background:#fc8d59"></div> 20~30억</div>
+  <div class="legend-item"><div class="legend-color" style="background:#d73027"></div> 30억 이상</div>
+</div>
+
+<script>
+// Initialize map centered on Seoul
+const map = L.map('map', { zoomControl: false }).setView([37.5665, 126.9780], 12);
+L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+// Dark tile layer
+L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+  attribution: '&copy; OpenStreetMap &copy; CARTO',
+  maxZoom: 18
+}).addTo(map);
+
+// Color scale
+function getColor(price) {
+  if (price >= 300000) return '#d73027';
+  if (price >= 200000) return '#fc8d59';
+  if (price >= 150000) return '#fee08b';
+  if (price >= 100000) return '#91cf60';
+  return '#1a9850';
+}
+
+function formatPrice(v) {
+  if (v >= 10000) return (v / 10000).toFixed(1) + '억';
+  return v.toLocaleString() + '만';
+}
+
+// Current filter
+let currentFilter = 'all';
+let geoLayer = null;
+let markers = [];
+
+function applyFilter() {
+  currentFilter = document.getElementById('priceFilter').value;
+  renderMarkers();
+}
+
+function matchesFilter(price) {
+  if (currentFilter === 'all') return true;
+  const [min, max] = currentFilter.split('-').map(Number);
+  const priceEok = price / 10000;
+  return priceEok >= min && priceEok < max;
+}
+
+// Place circle markers for each dong
+function renderMarkers() {
+  markers.forEach(m => map.removeLayer(m));
+  markers = [];
+
+  Object.entries(APT_PRICES).forEach(([dong, price]) => {
+    if (!matchesFilter(price)) return;
+
+    // Find coordinates - use GU_CENTERS with offset as approximation
+    // In production, use actual dong boundary GeoJSON
+    const coords = getDongCoords(dong);
+    if (!coords) return;
+
+    const color = getColor(price);
+    const radius = Math.max(8, Math.min(22, price / 15000));
+
+    const marker = L.circleMarker(coords, {
+      radius: radius,
+      fillColor: color,
+      color: '#fff',
+      weight: 1,
+      opacity: 0.8,
+      fillOpacity: 0.75
+    }).addTo(map);
+
+    marker.bindTooltip(`<b>${dong}</b><br>${formatPrice(price)}`, {
+      direction: 'top', className: 'custom-tooltip'
+    });
+
+    marker.on('click', () => showInfo(dong, price));
+    markers.push(marker);
+  });
+}
+
+// Approximate dong coordinates based on known positions
+const DONG_COORDS = {
+  // 강남구
+  "역삼동": [37.5007, 127.0365], "삼성동": [37.5088, 127.0630],
+  "대치동": [37.4946, 127.0584], "도곡동": [37.4886, 127.0434],
+  "개포동": [37.4793, 127.0490], "일원동": [37.4836, 127.0820],
+  "수서동": [37.4870, 127.1020], "세곡동": [37.4640, 127.0990],
+  "압구정동": [37.5270, 127.0280], "청담동": [37.5240, 127.0480],
+  "논현동": [37.5110, 127.0280], "신사동": [37.5230, 127.0230],
+  // 서초구
+  "서초동": [37.4920, 127.0150], "잠원동": [37.5130, 127.0130],
+  "반포동": [37.5050, 127.0000], "방배동": [37.4810, 126.9880],
+  "양재동": [37.4720, 127.0350], "내곡동": [37.4580, 127.0700],
+  // 송파구
+  "잠실동": [37.5130, 127.0850], "신천동": [37.5140, 127.0750],
+  "가락동": [37.4970, 127.1180], "문정동": [37.4850, 127.1220],
+  "장지동": [37.4750, 127.1300], "풍납동": [37.5280, 127.1100],
+  "삼전동": [37.5050, 127.0870], "석촌동": [37.5050, 127.0980],
+  "송파동": [37.5030, 127.1100], "방이동": [37.5130, 127.1200],
+  "오금동": [37.5020, 127.1350],
+  // 강동구
+  "명일동": [37.5530, 127.1450], "고덕동": [37.5580, 127.1580],
+  "상일동": [37.5500, 127.1700], "강일동": [37.5580, 127.1780],
+  "둔촌동": [37.5310, 127.1360], "암사동": [37.5530, 127.1300],
+  "천호동": [37.5380, 127.1230], "성내동": [37.5280, 127.1200],
+  // 마포구
+  "아현동": [37.5560, 126.9560], "공덕동": [37.5440, 126.9520],
+  "도화동": [37.5400, 126.9480], "용강동": [37.5370, 126.9420],
+  "대흥동": [37.5530, 126.9430], "염리동": [37.5480, 126.9400],
+  "상수동": [37.5480, 126.9230], "합정동": [37.5500, 126.9140],
+  "망원동": [37.5560, 126.9080], "연남동": [37.5660, 126.9230],
+  "성산동": [37.5680, 126.9100], "상암동": [37.5770, 126.8910],
+  // 용산구
+  "한남동": [37.5340, 127.0020], "이태원동": [37.5340, 126.9940],
+  "이촌동": [37.5220, 126.9700], "서빙고동": [37.5210, 126.9850],
+  "보광동": [37.5280, 127.0050], "원효로동": [37.5340, 126.9640],
+  "청파동": [37.5430, 126.9680],
+  // 성동구
+  "성수동": [37.5440, 127.0560], "옥수동": [37.5410, 127.0170],
+  "금호동": [37.5530, 127.0130], "행당동": [37.5570, 127.0350],
+  "응봉동": [37.5490, 127.0250], "왕십리동": [37.5620, 127.0370],
+  "마장동": [37.5680, 127.0430], "사근동": [37.5640, 127.0500],
+  // 광진구
+  "자양동": [37.5350, 127.0700], "구의동": [37.5430, 127.0870],
+  "광장동": [37.5470, 127.1000], "중곡동": [37.5620, 127.0830],
+  "능동": [37.5530, 127.0780], "화양동": [37.5470, 127.0700],
+  "군자동": [37.5570, 127.0730],
+  // 동대문구
+  "전농동": [37.5780, 127.0560], "답십리동": [37.5700, 127.0530],
+  "장안동": [37.5700, 127.0650], "이문동": [37.5930, 127.0570],
+  "휘경동": [37.5880, 127.0530], "청량리동": [37.5810, 127.0470],
+  "회기동": [37.5920, 127.0500], "용두동": [37.5740, 127.0380],
+  // 중랑구
+  "면목동": [37.5830, 127.0850], "상봉동": [37.5960, 127.0870],
+  "중화동": [37.6020, 127.0780], "묵동": [37.6100, 127.0780],
+  "망우동": [37.6000, 127.1050], "신내동": [37.6130, 127.1000],
+  // 성북구
+  "길음동": [37.6030, 127.0250], "하월곡동": [37.6050, 127.0350],
+  "장위동": [37.6170, 127.0500], "석관동": [37.6130, 127.0600],
+  "돈암동": [37.5920, 127.0180], "정릉동": [37.6050, 127.0050],
+  "종암동": [37.5930, 127.0300], "보문동": [37.5850, 127.0200],
+  // 강북구
+  "미아동": [37.6260, 127.0280], "번동": [37.6350, 127.0350],
+  "수유동": [37.6430, 127.0230], "우이동": [37.6580, 127.0130],
+  "삼양동": [37.6130, 127.0130], "인수동": [37.6500, 127.0100],
+  // 도봉구
+  "창동": [37.6530, 127.0470], "쌍문동": [37.6480, 127.0340],
+  "방학동": [37.6680, 127.0380], "도봉동": [37.6800, 127.0440],
+  // 노원구
+  "상계동": [37.6660, 127.0680], "중계동": [37.6480, 127.0680],
+  "하계동": [37.6400, 127.0620], "월계동": [37.6300, 127.0580],
+  "공릉동": [37.6250, 127.0730],
+  // 은평구
+  "응암동": [37.5930, 126.9180], "역촌동": [37.6020, 126.9200],
+  "불광동": [37.6100, 126.9280], "갈현동": [37.6150, 126.9180],
+  "구산동": [37.6080, 126.9100], "대조동": [37.6130, 126.9280],
+  "녹번동": [37.6050, 126.9350], "진관동": [37.6400, 126.9200],
+  // 서대문구
+  "북아현동": [37.5630, 126.9530], "충정로동": [37.5600, 126.9600],
+  "신촌동": [37.5600, 126.9380], "연희동": [37.5680, 126.9280],
+  "홍제동": [37.5830, 126.9380], "홍은동": [37.5900, 126.9380],
+  "남가좌동": [37.5780, 126.9180], "북가좌동": [37.5830, 126.9100],
+  // 종로구
+  "평창동": [37.6100, 126.9750], "부암동": [37.5930, 126.9650],
+  "무악동": [37.5780, 126.9580], "교남동": [37.5700, 126.9680],
+  "사직동": [37.5760, 126.9700], "내수동": [37.5730, 126.9730],
+  "혜화동": [37.5870, 127.0010], "삼청동": [37.5850, 126.9820],
+  "가회동": [37.5830, 126.9850],
+  // 중구
+  "신당동": [37.5620, 127.0100], "황학동": [37.5680, 127.0180],
+  "약수동": [37.5540, 127.0080], "청구동": [37.5580, 127.0050],
+  "충무로동": [37.5610, 126.9950], "을지로동": [37.5660, 126.9920],
+  // 동작구
+  "노량진동": [37.5130, 126.9430], "상도동": [37.5000, 126.9430],
+  "흑석동": [37.5080, 126.9600], "사당동": [37.4830, 126.9680],
+  "대방동": [37.5100, 126.9280], "신대방동": [37.4930, 126.9230],
+  // 관악구
+  "봉천동": [37.4780, 126.9530], "신림동": [37.4750, 126.9280],
+  "남현동": [37.4780, 126.9780],
+  // 금천구
+  "가산동": [37.4780, 126.8830], "독산동": [37.4680, 126.8950],
+  "시흥동": [37.4530, 126.9080],
+  // 영등포구
+  "여의도동": [37.5250, 126.9240], "영등포동": [37.5230, 126.9050],
+  "당산동": [37.5340, 126.9020], "문래동": [37.5170, 126.8950],
+  "양평동": [37.5280, 126.8880], "신길동": [37.5080, 126.9130],
+  "대림동": [37.4930, 126.8980],
+  // 구로구
+  "구로동": [37.4930, 126.8830], "신도림동": [37.5080, 126.8880],
+  "고척동": [37.5030, 126.8630], "개봉동": [37.4930, 126.8530],
+  "오류동": [37.4880, 126.8430], "항동": [37.4830, 126.8680],
+  // 양천구
+  "목동": [37.5280, 126.8730], "신월동": [37.5230, 126.8430],
+  "신정동": [37.5180, 126.8530],
+  // 강서구
+  "마곡동": [37.5680, 126.8330], "등촌동": [37.5530, 126.8630],
+  "화곡동": [37.5430, 126.8480], "가양동": [37.5630, 126.8530],
+  "염창동": [37.5430, 126.8780], "방화동": [37.5780, 126.8180],
+  "공항동": [37.5630, 126.8080]
+};
+
+function getDongCoords(dong) {
+  return DONG_COORDS[dong] || null;
+}
+
+function showInfo(dong, price) {
+  const gu = findGu(dong);
+  const priceEok = (price / 10000).toFixed(1);
+  const pyPrice = Math.round(price / 25.7); // 85m2 ≈ 25.7평
+
+  document.getElementById('infoPanel').innerHTML = `
+    <h2>${dong}</h2>
+    <div class="sub">${gu} · 전용 85㎡</div>
+    <div class="price-label">평균 매매가</div>
+    <div class="price-big">${priceEok}억원</div>
+    <div style="margin-top:0.8rem;">
+      <div class="detail-row"><span>만원 환산</span><span>${price.toLocaleString()}만원</span></div>
+      <div class="detail-row"><span>평당 가격</span><span>~${(pyPrice).toLocaleString()}만원/평</span></div>
+      <div class="detail-row"><span>전용면적</span><span>85㎡ (25.7평)</span></div>
+    </div>
+    <p style="color:#64748b;font-size:0.75rem;margin-top:0.8rem;">
+      📎 <a href="https://land.naver.com" target="_blank" style="color:#60a5fa;text-decoration:none;">네이버 부동산</a>에서 실시간 시세를 확인하세요.
+    </p>
+  `;
+}
+
+function findGu(dong) {
+  const guMap = {
+    "강남구": ["역삼동","삼성동","대치동","도곡동","개포동","일원동","수서동","세곡동","압구정동","청담동","논현동","신사동"],
+    "서초구": ["서초동","잠원동","반포동","방배동","양재동","내곡동"],
+    "송파구": ["잠실동","신천동","가락동","문정동","장지동","위례동","풍납동","삼전동","석촌동","송파동","방이동","오금동"],
+    "강동구": ["명일동","고덕동","상일동","강일동","둔촌동","암사동","천호동","성내동"],
+    "마포구": ["아현동","공덕동","도화동","용강동","대흥동","염리동","상수동","합정동","망원동","연남동","성산동","상암동"],
+    "용산구": ["한남동","이태원동","이촌동","서빙고동","보광동","원효로동","청파동"],
+    "성동구": ["성수동","옥수동","금호동","행당동","응봉동","왕십리동","마장동","사근동"],
+    "광진구": ["자양동","구의동","광장동","중곡동","능동","화양동","군자동"],
+    "동대문구": ["전농동","답십리동","장안동","이문동","휘경동","청량리동","회기동","용두동"],
+    "중랑구": ["면목동","상봉동","중화동","묵동","망우동","신내동"],
+    "성북구": ["길음동","하월곡동","장위동","석관동","돈암동","정릉동","종암동","보문동"],
+    "강북구": ["미아동","번동","수유동","우이동","삼양동","인수동"],
+    "도봉구": ["창동","쌍문동","방학동","도봉동"],
+    "노원구": ["상계동","중계동","하계동","월계동","공릉동"],
+    "은평구": ["응암동","역촌동","불광동","갈현동","구산동","대조동","녹번동","진관동"],
+    "서대문구": ["북아현동","충정로동","신촌동","연희동","홍제동","홍은동","남가좌동","북가좌동"],
+    "종로구": ["평창동","부암동","무악동","교남동","사직동","내수동","혜화동","삼청동","가회동"],
+    "중구": ["신당동","황학동","약수동","청구동","충무로동","을지로동"],
+    "동작구": ["노량진동","상도동","흑석동","사당동","대방동","신대방동"],
+    "관악구": ["봉천동","신림동","남현동"],
+    "금천구": ["가산동","독산동","시흥동"],
+    "영등포구": ["여의도동","영등포동","당산동","문래동","양평동","신길동","대림동"],
+    "구로구": ["구로동","신도림동","고척동","개봉동","오류동","항동"],
+    "양천구": ["목동","신월동","신정동"],
+    "강서구": ["마곡동","등촌동","화곡동","가양동","염창동","방화동","공항동"]
+  };
+  for (const [gu, dongs] of Object.entries(guMap)) {
+    if (dongs.includes(dong)) return gu;
+  }
+  return "서울시";
+}
+
+// Custom tooltip style
+const style = document.createElement('style');
+style.textContent = `
+  .custom-tooltip { background: #1e293bee !important; color: #e2e8f0 !important; border: 1px solid #334155 !important; border-radius: 8px !important; padding: 0.4rem 0.6rem !important; font-size: 0.8rem !important; }
+  .custom-tooltip::before { border-top-color: #334155 !important; }
+`;
+document.head.appendChild(style);
+
+renderMarkers();
+</script>
+</body>
+</html>
